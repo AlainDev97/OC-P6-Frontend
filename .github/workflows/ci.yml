@@ -1,0 +1,92 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  PYTHON_VERSION: "3.12"
+  CI: "true"
+  TEST_RESULTS_DIR: test-results
+
+jobs:
+  test:
+    name: Run unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: python run-tests.py
+
+      - name: Publish test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: ${{ env.TEST_RESULTS_DIR }}/**/*.xml
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Generate test summary
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          reports = list(
+              Path(os.environ["TEST_RESULTS_DIR"]).rglob("*.xml")
+          )
+
+          if not reports:
+              raise SystemExit("No JUnit reports found.")
+
+          tests = failures = errors = skipped = 0
+
+          for report in reports:
+              root = ET.parse(report).getroot()
+
+              for case in root.iter("testcase"):
+                  tests += 1
+                  failures += int(case.find("failure") is not None)
+                  errors += int(case.find("error") is not None)
+                  skipped += int(case.find("skipped") is not None)
+
+          passed = tests - failures - errors - skipped
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Unit test results\n\n")
+              summary.write("| Metric | Count |\n")
+              summary.write("| --- | ---: |\n")
+              summary.write(f"| Total | {tests} |\n")
+              summary.write(f"| Passed | {passed} |\n")
+              summary.write(f"| Failed | {failures} |\n")
+              summary.write(f"| Errors | {errors} |\n")
+              summary.write(f"| Skipped | {skipped} |\n")
+          PY
